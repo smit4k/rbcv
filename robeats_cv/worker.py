@@ -15,11 +15,19 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .overlay import packet
 from .runs import pack
 
 STOPPED, LOADING, NO_WINDOW, WAITING, PLAYING, FAILED = "stopped", "loading", "no_window", "waiting", "playing", "failed"
 F8 = 0x77
 MAX_SNAPS = 12000  # about 10 minutes; keeps a forgotten bot from filling memory
+
+
+def overlay_data(live, rect, cfg):
+    """Everything the overlay draws, for the latest frame."""
+    return dict(packet(live.player, live.dets, live.body), rect=rect, keys=cfg["keys"], runtime=live.det.runtime,
+                mode="WATCH ONLY" if cfg["dry"] else "PLAYING",
+                vision=float(np.median(live.proc[-200:])) if live.proc else 0.0)
 
 
 class Worker:
@@ -81,20 +89,10 @@ class Worker:
 
     def show(self, live):
         """Send the overlay everything it draws.  Never waits; a lost packet does not matter."""
-        p, notes = live.player, []
-        for lane in range(4):
-            tracks = [tr for tr in p.tracks[lane] if tr.fired is None]
-            notes += [(lane, tr.kind, tr.arrival, tr.score, True) for tr in tracks]
-            for kind, t, score in live.dets[lane]:
-                a = p.last_ts + (1 - t) * p.P
-                if all(abs(a - tr.arrival) > 45 for tr in p.tracks[lane]):
-                    notes.append((lane, int(kind), a, float(score), False))
-        m = dict(rect=self.rect, travel=p.P, latency=p.latency, fps=1000 / max(p.frame_ms, 1), notes=notes,
-                 vision=float(np.median(live.proc[-200:])) if live.proc else 0.0, down=list(p.down),
-                 lag=float(np.percentile(live.lag[-200:], 99)) if live.lag else 0.0, keys=self.cfg["keys"],
-                 presses=self.presses + p.stats["presses"], dry=self.cfg["dry"], offset=self.cfg["offset"])
+        if live.player.last_ts is None:  # no frame yet
+            return
         try:
-            self.sock.sendto(json.dumps(m, default=float).encode(), ("127.0.0.1", self.port.value))
+            self.sock.sendto(json.dumps(overlay_data(live, self.rect, self.cfg), default=float).encode(), ("127.0.0.1", self.port.value))
         except OSError:
             pass
 

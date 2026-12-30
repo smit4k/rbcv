@@ -48,7 +48,7 @@ class Live:
         self.lock = threading.Lock()
         self.running = True
         self.lag, self.proc, self.dets = [], [], [[]] * 4
-        self.last = self.strip = None
+        self.last = self.strip = self.body = None
 
     def _sender(self):
         ctypes.windll.kernel32.SetThreadPriority(ctypes.windll.kernel32.GetCurrentThread(), 15)
@@ -120,7 +120,7 @@ class Live:
                     self.player.on_frame(ts, dets, body)
                 self.proc.append(now_ms() - t0)
                 frames += 1
-                self.dets, self.strip = dets, (ts, s)
+                self.dets, self.body, self.strip = dets, body, (ts, s)
                 if on_frame:
                     on_frame(ts, s, dets)
                 if not poll and now_ms() - report > 5000:

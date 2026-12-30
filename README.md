@@ -43,6 +43,7 @@ uv run python -m robeats_cv.simwindow songs/MondayNightMonstersHard.lua --bot
 uv run python -m robeats_cv.app                                 # control window (user version)
 uv run python -m robeats_cv.app --dev                           # control window with training (dev version)
 uv run python -m robeats_cv.retrain                             # the Train button, from a terminal
+uv run python -m robeats_cv.replay recordings/real1.mkv --video clip.mp4 --start 5 --seconds 10
 uv run python -m robeats_cv.live --dry                          # watch only, no key presses
 uv run python -m robeats_cv.live                                # play; F8 stops
 ```
@@ -58,11 +59,17 @@ own process (`worker.py`), and the window hides itself from screen capture while
 it also will not appear in screenshots then. It uses Dear ImGui through imgui-bundle, because pyimgui
 has no build for Python 3.14.
 
-**Debug overlay** (a checkbox in the window, `overlay.py`) draws a box around each note with its type,
-confidence and time to hit, plus the bot's live numbers. Green = sure, yellow = unsure, grey = seen but
-ignored. Clicks go through it, and like the window it cannot be captured or screenshotted. It also shows
-CPU, RAM, GPU and VRAM use and the GPU temperature for the whole PC (`device.py`), read once a second
-outside the bot's process.
+**Debug overlay** (a checkbox in the window, `overlay.py`) shows what the bot sees and plans:
+
+- A box and name tag on each note, such as `TAP #42 0.91`: type, number and confidence, with a bar for the
+  confidence. Green = tap, purple = hold, orange = hold end. Dashed = unsure; grey and dashed = seen but not followed.
+- Purple fill where the model sees the body of a hold, and dots at the places a note was seen before.
+- A ring that closes on the button when the key is due, the time left under it, and a flash when it is pressed.
+- A few live numbers, including whether vision runs on ONNX or PyTorch. CPU and GPU load are for the whole PC (`device.py`), read once a second outside the bot's process.
+
+Clicks go through it, and like the window it cannot be captured or screenshotted. To get a video with the
+overlay on it, use `replay --video` on a recording (an `.mkv` with its `.npy` of frame times). The key
+presses in it are the ones the bot would make, not ones that were sent.
 
 The camera and note shapes were measured on the Minimalist (Dark Mode) stage; use that stage.
 

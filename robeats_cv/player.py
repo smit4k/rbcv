@@ -47,6 +47,7 @@ class Track:
     settled: bool = False  # latency sample taken / no longer interesting
     arrival: float = 0.0
     score: float = 0.0  # confidence of the latest sighting
+    id: int = 0  # counts up from 1, for the overlay
     # Share of variance_ms, mostly near 0.  Drawn once: plans are recomputed all the time.
     dev: float = field(default_factory=lambda: random.triangular(-1, 1))
 
@@ -107,6 +108,7 @@ class Player:
         self.up_at = [-1e9] * 4
         self.no_body = [0] * 4
         self.last_seen = None
+        self.last_id = 0
         self.stats = dict(presses=0, dropped=0, travel=self.P)
 
     # -- perception -------------------------------------------------------
@@ -197,7 +199,8 @@ class Player:
                 a = ts + (1 - t) * P
                 if self.locked and any(abs(a - tr.arrival) < 25 for tr in tracks if tr.arrival):
                     continue
-                tr = Track(lane)
+                self.last_id += 1
+                tr = Track(lane, id=self.last_id)
                 tr.add(ts, t, kind, score)
                 tr.arrival = a
                 tracks.append(tr)
