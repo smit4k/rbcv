@@ -49,8 +49,8 @@ uv run python -m robeats_cv.live                                # play; F8 stops
 
 There are two versions of the same program:
 
-- **User** (`RoBeats bot.cmd`): play only. Runs are not recorded.
-- **Dev** (`RoBeats bot (dev).cmd`): also records runs and can train on them.
+- **User** (`rbcv.cmd`): play only. Runs are not recorded.
+- **Dev** (`rbcvdev.cmd`): also records runs and can train on them.
 
 The control window (`app.py`) starts and stops the bot, shows
 what it sees and sets keys and timing. F8 starts and stops from inside the game. The bot runs in its
