@@ -16,9 +16,9 @@ import cv2
 import numpy as np
 
 from .capture import Screen, find_window, is_foreground, set_dpi_aware
+from .detector import Detector
 from .geometry import STRIP_LEN, STRIP_WID, Camera, load_camera, roi, strip_maps
 from .keys import Keyboard
-from .model import Detector
 from .player import Config, Player
 
 STOP_KEY = 0x77  # F8

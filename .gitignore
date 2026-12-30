@@ -17,3 +17,5 @@ settings.json
 # Training
 training.log
 robeats_cv/weights_*.pt
+robeats_cv/weights_*.onnx
+*.part

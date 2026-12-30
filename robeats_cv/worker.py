@@ -25,12 +25,12 @@ MAX_SNAPS = 12000  # about 10 minutes; keeps a forgotten bot from filling memory
 class Worker:
     def __init__(self, conn, title, record=None, port=None):
         self.conn, self.title, self.record = conn, title, record
-        self.cfg = dict(keys="askl", offset=0.0, variance=10.0, dry=False, overlay=False, save=True)
+        self.cfg = dict(keys="askl", offset=0.0, variance=10.0, dry=False, overlay=False, save=True, runtime="onnx", device="")
         self.port, self.sock = port, socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setblocking(False)
         self.want = self.f8 = self.locked = False
         self.latency, self.presses, self.state, self.sent = 25.0, 0, None, 0.0
-        self.rect, self.reload = None, False
+        self.rect, self.reload, self.loaded = None, False, None
 
     def status(self, state, force=False, **kw):
         if force or state != self.state or kw:
@@ -130,20 +130,41 @@ class Worker:
                  strip_png=np.concatenate([q[3] for q in self.strips]))
         part.replace(path)
 
+    def load(self):
+        self.status(LOADING)
+        self.reload, self.loaded = False, self.choice()
+        runtime, want = self.loaded
+        self.det = None
+        # If the choice does not work here, something that does is used; the window shows what is really running.
+        if runtime == "pytorch":
+            try:
+                from .model import TorchDetector, torch_devices
+                found = torch_devices()
+                self.det = TorchDetector(device=next((d[2] for d in found if d[0] == want), None))
+            except Exception:
+                traceback.print_exc()
+        if self.det is None:
+            from .detector import Detector, devices
+            found = devices()
+            try:
+                self.det = Detector(device=want if any(d[0] == want for d in found) else None)
+            except RuntimeError:
+                traceback.print_exc()
+                self.det = Detector()
+        self.status(STOPPED, device=self.det.device, runtime=self.det.runtime, devices=[d[:2] for d in found])
+
+    def choice(self):
+        return self.cfg["runtime"], self.cfg["device"]
+
     def loop(self):
         from .capture import find_window, is_foreground, set_dpi_aware
-        from .geometry import STRIP_LEN, STRIP_WID
-        from .model import Detector
         set_dpi_aware()
         self.status(LOADING)
-        self.det = Detector()
-        self.det(np.zeros((4, STRIP_LEN, STRIP_WID, 3), np.uint8))
+        self.conn.poll(2)  # the window sends its settings first; they say which runtime to load
         while True:
             self.pump()
-            if self.reload:
-                self.reload = False
-                self.status(LOADING)
-                self.det = Detector()
+            if self.reload or self.choice() != self.loaded:
+                self.load()
             win = find_window(self.title)
             if not self.want:
                 if self.state != FAILED:

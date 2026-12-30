@@ -48,3 +48,11 @@ Not measured yet: ONNX Runtime's speed, and the installed size without PyTorch (
 - DirectML releases lag behind regular ONNX Runtime (1.24.4 against 1.32.0).
 - DirectML may be slower than CUDA on a network this small. If so, keep PyTorch as an option for NVIDIA.
 - Keep the PyTorch detector until every check above has passed.
+
+## Result (2026-12-29)
+
+All steps are done. On 1,625 real frames the ONNX version found exactly the same 8,211 notes as PyTorch at
+full precision (largest position difference 0.0002 ms). The simulator result is unchanged (2,319 of 2,319
+Perfect). On the RTX 3080 the vision step takes 2.1 ms (p99 3.9 ms) instead of 3.0 ms. A play-only install
+is 348 MB. It ran on the AMD graphics built into the Ryzen, but no separate AMD or Intel card was tried.
+The PyTorch detector is kept as `TorchDetector` in `model.py`, for checking the exported copy.

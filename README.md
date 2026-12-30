@@ -11,7 +11,8 @@ It reads pixels and sends ordinary key presses; it does not touch the game proce
 | Closed-loop simulator (rendered frames, ported judge) | see `python -m robeats_cv.simulate` |
 | Real-time on this PC (real screen capture and key presses, practice window) | 144/144 Perfect, also with the control window over the lanes |
 | Live RoBeats, Preview, Minimalist stage, easy song, 60 s | 49 of 51 presses clean, 1 Miss, 1 Great, both on holds |
-| Live RoBeats in Preview, 73 s of a dense song, joined midway | 638 of 638 key actions Perfect, incl. 120 hold releases; **no full song checked yet** |
+| Live RoBeats in Preview, 73 s of a dense song, joined midway | 638 of 638 key actions Perfect, incl. 120 hold releases |
+| Live RoBeats, one full song (scored match, 1,153 presses) | **1 Miss** (the game did not register one key press) and 3 Greats seen; not a full combo |
 | Debug overlay on, practice window, 165 and 60 fps | 144/144 Perfect each |
 
 The simulator draws notes with the same renderer used for training, so its score
@@ -21,7 +22,8 @@ shows that the pipeline works, not that the live game will score the same.
 
 1. **Capture** (`capture.py`) - Desktop Duplication frames with OS present timestamps.
 2. **Lane strips** (`geometry.py`) - each lane is warped so that position is linear in time.
-3. **Detector** (`model.py`) - 411k-parameter CNN; finds taps, hold heads and hold tails.
+3. **Detector** (`detector.py`) - 411k-parameter CNN; finds taps, hold heads and hold tails. Runs on ONNX
+   Runtime, on whichever device is fastest here.
 4. **Player** (`player.py`) - fits one arrival time per note from every sighting, and
    measures note speed and input latency by itself while playing.
 5. **Keys** (`live.py`, `keys.py`) - a dedicated thread fires at the planned time.
@@ -72,7 +74,31 @@ random amount, up to 10 ms early or late by default; 0 turns it off. Small shift
 large ones. Perfect allows about 30 ms either way, so high values will cost some Perfects. The simulator
 and the practice window run without it.
 
+## Devices
+
+Playing needs neither PyTorch nor an NVIDIA card: the install is about 350 MB, and the model runs on any
+graphics card through DirectML, or on the processor. **Run model on** lists what the PC has; Automatic
+measures every device at start and uses the fastest. The window shows which one is in use. Whole vision step on real frames, paced at 165 fps:
+
+| Device | median | p99 | |
+|---|---|---|---|
+| RTX 3080 | 2.1 ms | 3.9 ms | fits 165 fps (6.1 ms) |
+| Ryzen 7 7700X, 4 threads | 4.0 ms | 7.1 ms | fits 60 fps; 9 % of frames too slow for 165 |
+| Graphics built into that Ryzen | 10.2 ms | 10.5 ms | fits 60 fps only |
+| RTX 3080 with PyTorch (before) | 3.0 ms | 4.2 ms | |
+
+Not tried on a separate AMD or Intel graphics card. If vision cannot keep up, the window says so.
+
+The dev version can also play with PyTorch (**Vision runtime**), to compare the two; ONNX is the default and the
+user version always uses it.
+
+`weights.pt` is the trained model and `weights.onnx` the copy that plays. Training writes both; after
+changing `weights.pt` by hand, run `python -m robeats_cv.model`.
+
 ## Training on your own runs (dev version)
+
+Training needs PyTorch and an NVIDIA card. The dev window offers the download (about 3 GB), or run
+`uv sync --extra train`.
 
 The dev window saves every run to `recordings/live` (untick **Record new runs** to stop), shows how many there
 are, and trains on them with **Train on my runs** once there are 60 seconds of usable play. Runs saved

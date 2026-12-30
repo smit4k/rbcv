@@ -10,10 +10,12 @@ import ctypes
 import json
 import multiprocessing as mp
 import os
+import shutil
 import subprocess
 import sys
 import threading
 import time
+from importlib.util import find_spec
 from pathlib import Path
 
 from imgui_bundle import ImVec2, ImVec4, hello_imgui, imgui, immapp
@@ -72,6 +74,8 @@ class Runs:
 class Trainer:
     """Runs ``retrain`` as a separate program and follows its progress lines."""
 
+    first, cancelled, finished = "Starting", "Cancelled. The model was not changed.", None
+
     def __init__(self, folder, frames=None, epochs=None):
         self.args = [sys.executable, "-m", "robeats_cv.retrain", "--runs", str(folder)]
         self.args += (["--frames", str(frames)] if frames else []) + (["--epochs", str(epochs)] if epochs else [])
@@ -82,7 +86,7 @@ class Trainer:
         return self.now is not None
 
     def start(self):
-        self.result, self.now, self.since = None, dict(step="Starting", part=0.0), time.time()
+        self.result, self.now, self.since = None, dict(step=self.first, part=0.0), time.time()
         self.proc = subprocess.Popen(self.args, cwd=SETTINGS.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      text=True, encoding="utf8", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW)
         threading.Thread(target=self._follow, args=(self.proc,), daemon=True).start()
@@ -105,22 +109,44 @@ class Trainer:
                     last = line.strip()
         if proc.wait() and not result:
             result = dict(step="failed", error=f"{last[:200]} (see training.log)")
-        self.result = self.result or result or dict(step="failed", error="Training ended early. See training.log.")
+        self.result = self.result or result or self.finished or dict(step="failed", error="Training ended early. See training.log.")
         self.now = None
 
     def stop(self):
         if self.busy and self.proc:
-            self.result = dict(step="failed", error="Cancelled. The model was not changed.")
+            self.result = dict(step="failed", error=self.cancelled)
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.proc.pid)], capture_output=True,
                            creationflags=subprocess.CREATE_NO_WINDOW)
             self.proc.wait()
-            R.NEW.unlink(missing_ok=True)
+            R.discard_new()
+
+
+class Installer(Trainer):
+    """Downloads PyTorch, which only training needs."""
+
+    first, cancelled, finished = "Downloading PyTorch", "Download cancelled.", dict(step="installed")
+
+    def __init__(self):
+        super().__init__("")
+        # --inexact: add to the environment this window is running from, never remove from it
+        self.args = [shutil.which("uv") or "uv", "sync", "--inexact", "--extra", "train"]
+
+    def start(self):
+        try:
+            super().start()
+        except OSError:
+            self.now, self.result = None, dict(step="failed", error="uv was not found, so PyTorch cannot be downloaded.")
+
+
+def can_train():
+    return bool(find_spec("torch") and find_spec("onnx"))
 
 
 class App:
     def __init__(self, title="Roblox", dev=False, record=RUNS, frames=None, epochs=None):
+        self.dev, self.can_train = dev, dev and can_train()
         self.name, record = (TITLE + " dev", record) if dev else (TITLE, None)
-        self.cfg = dict(keys="askl", offset=0.0, variance=10.0, dry=False, overlay=False, save=True)
+        self.cfg = dict(keys="askl", offset=0.0, variance=10.0, dry=False, overlay=False, save=True, runtime="onnx", device="")
         try:
             saved = json.loads(SETTINGS.read_text())
             self.cfg.update({k: type(v)(saved[k]) for k, v in self.cfg.items() if k in saved})
@@ -128,6 +154,8 @@ class App:
             pass
         if not valid_keys(self.cfg["keys"]):
             self.cfg["keys"] = "askl"
+        if self.cfg["runtime"] not in ("onnx", "pytorch"):
+            self.cfg["runtime"] = "onnx"
         self.keys = self.cfg["keys"]
         self.s = dict(state=W.LOADING)
         self.hidden = None
@@ -138,11 +166,14 @@ class App:
         self.proc.start()
         child.close()
         self.send("cfg", self.cfg)
-        self.dev, self.training = dev, False
+        self.training = False
         if dev:
             self.runs, self.trainer = Runs(record), Trainer(record, frames, epochs)
+            self.installer = Installer()
 
     def send(self, cmd, arg):
+        if cmd == "cfg" and not self.can_train:  # user version, or PyTorch is not installed
+            arg = dict(arg, runtime="onnx")
         try:
             self.conn.send((cmd, arg))
         except OSError:
@@ -170,6 +201,7 @@ class App:
     def close(self):
         if self.dev:
             self.trainer.stop()
+            self.installer.stop()
         self.conn.close()  # the bot sees this, releases its keys and exits
         self.proc.join(3)
         if self.proc.is_alive():
@@ -257,7 +289,16 @@ class App:
                 imgui.text_disabled(label)
                 imgui.table_next_column()
                 imgui.text(fmt.format(s[key]) if key in s and (live or key == "presses") else "-")
+            imgui.table_next_column()
+            imgui.text_disabled("Vision runs on" + (f" ({s['runtime']})" if self.dev and "runtime" in s else ""))
+            imgui.table_next_column()
+            imgui.text(s.get("device", "-"))
             imgui.end_table()
+        # A detector that cannot keep up drops frames, so the measured frame rate sinks towards its own speed.
+        if live and s.get("vision", 0) > 0.75 * 1000 / max(s.get("fps", 0), 1):
+            imgui.push_style_color(imgui.Col_.text, ImVec4(*AMBER))
+            imgui.text_wrapped("Vision is too slow to see every frame. Lower the game's frame rate if hits are off.")
+            imgui.pop_style_color()
 
     def settings(self, active):
         imgui.push_item_width(imgui.get_font_size() * 9)
@@ -268,6 +309,19 @@ class App:
             if valid_keys(self.keys):
                 self.cfg["keys"] = self.keys
                 self.changed()
+        self.device_menu(active)
+        if self.dev:
+            imgui.begin_disabled(active or self.training or self.s["state"] == W.LOADING)
+            for value, label in (("onnx", "ONNX"), ("pytorch", "PyTorch")):
+                imgui.begin_disabled(value == "pytorch" and not self.can_train)
+                on = value == (self.cfg["runtime"] if self.can_train else "onnx")
+                if imgui.radio_button(label, on) and not on:
+                    self.cfg["runtime"] = value
+                    self.changed()
+                imgui.end_disabled()
+                imgui.same_line()
+            imgui.text("Vision runtime" if self.can_train else "Vision runtime (PyTorch is not installed)")
+            imgui.end_disabled()
         if not valid_keys(self.keys):
             imgui.text_colored(ImVec4(*AMBER), "Enter four different keys, for example askl.")
         ch, v = imgui.checkbox("Watch only (press no keys)", self.cfg["dry"])
@@ -302,6 +356,40 @@ class App:
         imgui.pop_item_width()
 
 
+    def device_menu(self, active):
+        found, chosen = self.s.get("devices", []), self.cfg["device"]
+        values = [""] + [name for name, _ in found]
+        labels = ["Automatic (fastest)"] + [f"{kind}: {name}" for name, kind in found]
+        now = values.index(chosen) if chosen in values else 0
+        imgui.begin_disabled(active or self.training or self.s["state"] == W.LOADING)
+        imgui.align_text_to_frame_padding()
+        imgui.text("Run model on")
+        imgui.same_line()
+        imgui.set_next_item_width(-1)
+        ch, i = imgui.combo("##device", now, labels)
+        imgui.end_disabled()
+        if ch and i != now:
+            self.cfg["device"] = values[i]
+            self.changed()
+
+    def install(self):
+        i = self.installer
+        if i.busy:
+            imgui.text(f"{i.now['step']}... {int(time.time() - i.since)} s")
+            imgui.same_line()
+            if imgui.small_button("Cancel"):
+                threading.Thread(target=i.stop, daemon=True).start()
+            return
+        if i.result and i.result["step"] == "installed":
+            i.result, self.can_train = None, can_train()
+        imgui.text_wrapped("Training needs PyTorch and an NVIDIA card. Playing does not.")
+        if imgui.button("Download PyTorch (about 3 GB)", ImVec2(-1, imgui.get_frame_height() * 1.3)):
+            i.start()
+        if i.result and i.result["step"] == "failed":
+            imgui.push_style_color(imgui.Col_.text, ImVec4(*AMBER))
+            imgui.text_wrapped(i.result["error"])
+            imgui.pop_style_color()
+
     def train(self, active):
         r, t = self.runs, self.trainer
         size = f"{r.megabytes / 1000:.1f} GB" if r.megabytes >= 1000 else f"{r.megabytes:.0f} MB"
@@ -318,6 +406,9 @@ class App:
             self.cfg["save"] = v
             self.changed()
 
+        if not self.can_train:
+            self.install()
+            return
         now = t.now
         if now:
             took, part = time.time() - t.since, now["part"]
@@ -350,7 +441,7 @@ class App:
             imgui.pop_style_color()
             imgui.text_disabled("Mistakes, old and new model:")
             imgui.text_disabled("your runs %d and %d, simulator %d and %d" % (*res["real"], *res["sim"]))
-        if R.OLD.exists():
+        if R.OLD.with_suffix(".onnx").exists() and R.OLD.exists():
             imgui.begin_disabled(active)
             if imgui.small_button("Swap back to the previous model"):
                 R.undo()
@@ -371,7 +462,7 @@ def theme():
 def runner(app):
     p = hello_imgui.RunnerParams()
     p.app_window_params.window_title = app.name
-    p.app_window_params.window_geometry.size = (420, 850 if app.dev else 590)
+    p.app_window_params.window_geometry.size = (420, 920 if app.dev else 640)
     p.app_window_params.top_most = True
     p.ini_folder_type = hello_imgui.IniFolderType.temp_folder
     p.fps_idling.enable_idling = True

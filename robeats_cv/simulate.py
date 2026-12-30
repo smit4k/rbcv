@@ -136,7 +136,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true")
     a = ap.parse_args()
-    from .model import Detector
+    from .detector import Detector
     suite(Detector(), a.quick)
 
 

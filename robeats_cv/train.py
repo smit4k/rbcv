@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import time
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -10,7 +11,8 @@ import torch.nn.functional as F
 
 from .data import generate
 from .geometry import BIN_T, STRIP_LEN, T_MIN
-from .model import KINDS, WEIGHTS, NoteNet, decode
+from .model import WEIGHTS, NoteNet, export
+from .detector import KINDS, decode
 
 
 def targets(pts):
@@ -41,28 +43,32 @@ def loss_fn(out, pts, body):
 
 
 @torch.inference_mode()
-def evaluate(net, strips, pts, tol=0.02):
-    """Recall / precision / position error, for notes clear of the strip ends."""
+def predict(net, strips):
+    """Yields the notes found in each strip."""
     net.eval()
-    tp = fn = fp = 0
-    err = []
     for i in range(0, len(strips), 512):
         x = strips[i:i + 512].cuda().permute(0, 3, 1, 2).float() / 255
         with torch.autocast("cuda"):
             out = net(x)
-        res, _ = decode(out.float().cpu().numpy())
-        for r, g in zip(res, pts[i:i + 512].numpy()):
-            g = [q for q in g if q[0] >= 0]
-            used = set()
-            for k, t, _ in r:
-                c = [(abs(q[1] - t), j) for j, q in enumerate(g) if q[0] == k and j not in used]
-                if c and min(c)[0] < tol:
-                    used.add(min(c)[1])
-                    err.append(t - g[min(c)[1]][1])
-                    tp += 0.3 < t < 1.02
-                else:
-                    fp += 0.3 < t < 1.02
-            fn += sum(1 for j, q in enumerate(g) if j not in used and 0.3 < q[1] < 1.02)
+        yield from decode(out.float().cpu().numpy())[0]
+
+
+def evaluate(found, pts, tol=0.02):
+    """Recall / precision / position error, for notes clear of the strip ends."""
+    tp = fn = fp = 0
+    err = []
+    for r, g in zip(found, pts):
+        g = [q for q in g if q[0] >= 0]
+        used = set()
+        for k, t, _ in r:
+            c = [(abs(q[1] - t), j) for j, q in enumerate(g) if q[0] == k and j not in used]
+            if c and min(c)[0] < tol:
+                used.add(min(c)[1])
+                err.append(t - g[min(c)[1]][1])
+                tp += 0.3 < t < 1.02
+            else:
+                fp += 0.3 < t < 1.02
+        fn += sum(1 for j, q in enumerate(g) if j not in used and 0.3 < q[1] < 1.02)
     err = np.array(err or [np.nan])
     return dict(errors=fn + fp, recall=tp / max(1, tp + fn), precision=tp / max(1, tp + fp),
                 mae_ms=float(np.abs(err).mean() * 1500), p99_ms=float(np.percentile(np.abs(err), 99) * 1500))
@@ -78,7 +84,7 @@ def fit(s, p, b, valid, out, real=None, epochs=14, batch=256, progress=None):
         pool = torch.cat([pool, torch.arange(len(s), len(s) + len(real[0]), device="cuda").repeat(times)])
         s, p, b = (np.concatenate(x) for x in zip((s, p, b), real))
     s, p, b = (torch.from_numpy(x).cuda() for x in (s, p, b))
-    vs, vp = (torch.from_numpy(x) for x in valid)
+    vs, vp = torch.from_numpy(valid[0]), valid[1]
     net = NoteNet().cuda().to(memory_format=torch.channels_last)
     ema = torch.optim.swa_utils.AveragedModel(net, avg_fn=lambda e, m, n: e + (m - e) * max(0.002, 9.0 / (10.0 + n)),
                                               use_buffers=True)
@@ -110,10 +116,11 @@ def fit(s, p, b, valid, out, real=None, epochs=14, batch=256, progress=None):
             lo_ += lo.detach()
             if progress and i % 50 == 0:
                 progress((ep + i / n) / epochs)
-        m = evaluate(ema.module, vs, vp)
+        m = evaluate(predict(ema.module, vs), vp)
         print(f"epoch {ep + 1:2d} loss {tot / n:.4f} offset {lo_ / n:.3f} bins | "
               + " ".join(f"{k} {v:.4f}" for k, v in m.items()) + f" | {time.time() - t0:.0f}s", flush=True)
         torch.save({k: v.cpu() for k, v in ema.module.state_dict().items()}, out)
+    export(out, Path(out).with_suffix(".onnx"))
     print("params", sum(q.numel() for q in net.parameters()), "peak VRAM GB",
           round(torch.cuda.max_memory_allocated() / 1e9, 2), flush=True)
 

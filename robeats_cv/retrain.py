@@ -23,6 +23,7 @@ from .runs import MAX_PTS, MIN_SECONDS, RUNS, load, seconds
 # PyTorch is only imported where it is needed: the control window imports this module too.
 WEIGHTS = Path(__file__).with_name("weights.pt")
 NEW, OLD = WEIGHTS.with_name("weights_new.pt"), WEIGHTS.with_name("weights_old.pt")
+KINDS_OF_FILE = ".pt", ".onnx"  # PyTorch's own, and the copy the bot plays with
 _loaded = {}  # models kept by each simulator worker
 MAX_REAL = 60000  # lane images; keeps memory use bounded however many runs there are
 
@@ -34,10 +35,16 @@ def say(step, part=0.0, **kw):
 
 def undo():
     """Swap the current and the previous model."""
-    swap = WEIGHTS.with_name("weights_swap.pt")
-    shutil.copy2(WEIGHTS, swap)  # weights.pt exists at every moment, even if this is interrupted
-    os.replace(OLD, WEIGHTS)
-    os.replace(swap, OLD)
+    for kind in KINDS_OF_FILE:
+        now, old, swap = (p.with_suffix(kind) for p in (WEIGHTS, OLD, WEIGHTS.with_name("weights_swap.pt")))
+        shutil.copy2(now, swap)  # the model exists at every moment, even if this is interrupted
+        os.replace(old, now)
+        os.replace(swap, old)
+
+
+def discard_new():
+    for kind in KINDS_OF_FILE:
+        NEW.with_suffix(kind).unlink(missing_ok=True)
 
 
 def pad(pts, n):
@@ -55,21 +62,20 @@ def join(parts, limit=None, seed=0):
 
 
 def real_score(weights, test):
-    import torch
-
-    from .model import NoteNet
+    from .detector import Detector
     from .train import evaluate
-    net = NoteNet()
-    net.load_state_dict(torch.load(weights, map_location="cpu", weights_only=True))
-    m = evaluate(net.cuda(), torch.from_numpy(test[0]), torch.from_numpy(test[1]))
+    det, strips = Detector(weights), test[0]
+    full = np.concatenate([strips, strips[:-len(strips) % 4]])  # the model takes four at a time
+    found = [r for i in range(0, len(full), 4) for r in det(full[i:i + 4])[0]][:len(strips)]
+    m = evaluate(found, test[1])
     return m["errors"], m["mae_ms"]
 
 
 def _sim_job(job):
     import cv2
 
+    from .detector import Detector
     from .engine import MISS, OKAY, PERFECT
-    from .model import Detector
     from .simulate import run
     weights, kw = job
     cv2.setNumThreads(2)
@@ -118,7 +124,7 @@ def main():
     import torch
 
     from .data import generate
-    from .model import Detector
+    from .detector import Detector
     from .train import fit
     files = [f for f in sorted(a.runs.glob("run_*.npz")) if seconds(f) >= MIN_SECONDS]
     if not files:
@@ -152,19 +158,20 @@ def main():
         gc.collect()
         torch.cuda.empty_cache()
         say("Comparing old and new on your runs")
-        real_old, real_new = real_score(WEIGHTS, test), real_score(NEW, test)
+        real_old, real_new = real_score(WEIGHTS.with_suffix(".onnx"), test), real_score(NEW.with_suffix(".onnx"), test)
         say("Comparing old and new in the simulator")
-        sim_old, sim_new = sim_scores([WEIGHTS, NEW], lambda q: say("Comparing old and new in the simulator", q))
+        sim_old, sim_new = sim_scores([p.with_suffix(".onnx") for p in (WEIGHTS, NEW)], lambda q: say("Comparing old and new in the simulator", q))
         print("your runs (mistakes, ms):", real_old, "->", real_new, flush=True)
         print("simulator (mistakes, Perfects, notes):", sim_old, "->", sim_new, flush=True)
         keep, why = better(real_old, real_new, sim_old, sim_new)
         if keep:
-            shutil.copy2(WEIGHTS, OLD)
-            os.replace(NEW, WEIGHTS)
+            for kind in KINDS_OF_FILE:
+                shutil.copy2(WEIGHTS.with_suffix(kind), OLD.with_suffix(kind))
+                os.replace(NEW.with_suffix(kind), WEIGHTS.with_suffix(kind))
         say("done", 1, kept=keep, why=why, runs=used, notes_tested=int((test[1][..., 0] >= 0).sum()),
             real=[int(real_old[0]), int(real_new[0])], sim=[int(sim_old[0]), int(sim_new[0])])
     finally:
-        NEW.unlink(missing_ok=True)
+        discard_new()
 
 
 if __name__ == "__main__":

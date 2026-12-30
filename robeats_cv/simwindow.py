@@ -87,7 +87,7 @@ def main():
                                 "import time,sys\n"
                                 "from robeats_cv.capture import find_window\n"
                                 "from robeats_cv.live import Live\n"
-                                "from robeats_cv.model import Detector\n"
+                                "from robeats_cv.detector import Detector\n"
                                 "d=Detector()\n"
                                 f"t={TITLE!r}\n"
                                 "while not find_window(t): time.sleep(.1)\n"

@@ -12,8 +12,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .detector import Detector
 from .geometry import STRIP_LEN, STRIP_WID, Camera, strip_maps
-from .model import Detector
 from .player import Config, Player
 
 
